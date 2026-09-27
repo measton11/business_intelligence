@@ -1,0 +1,172 @@
+---
+title: "Assignment 06: Airbnb Market Analysis with dplyr"
+author: "Matt Easton"
+date: "2026-09-27"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+## Load data
+
+```{r load}
+con = DBI::dbConnect(RSQLite::SQLite(), "../data/midwest_airbnb_extended.db")
+listings     = DBI::dbReadTable(con, "listings") |> tibble::as_tibble()
+availability = DBI::dbReadTable(con, "availability_monthly") |> tibble::as_tibble()
+reviews      = DBI::dbReadTable(con, "reviews_monthly") |> tibble::as_tibble()
+DBI::dbDisconnect(con)
+
+listings |> dplyr::count(city)
+listings |> dplyr::count(room_type)
+```
+
+## Task 1
+
+```{r task1}
+host_counts = listings |>
+  dplyr::count(host_id, name = "host_listings")
+
+listings_hc = listings |>
+  dplyr::left_join(host_counts, by = "host_id")
+
+# A1: hosts with 10 or more listings
+host_counts |>
+  dplyr::filter(host_listings >= 10) |>
+  dplyr::summarize(n_hosts = dplyr::n())
+
+# A2 (and B2): percent of each city's listings held by those hosts
+listings_hc |>
+  dplyr::group_by(city) |>
+  dplyr::summarize(pct_big_hosts = mean(host_listings >= 10) * 100)
+```
+
+## Task 2
+
+```{r task2}
+family_value = listings |>
+  dplyr::filter(room_type == "Entire home/apt",
+                accommodates >= 4,
+                number_of_reviews >= 10,
+                review_scores_rating >= 4.8) |>
+  dplyr::mutate(price_per_person = price / accommodates) |>
+  dplyr::group_by(city, neighbourhood) |>
+  dplyr::summarize(n_listings = dplyr::n(),
+                   median_ppp = median(price_per_person, na.rm = TRUE),
+                   .groups = "drop") |>
+  dplyr::filter(n_listings >= 20)
+
+# A3: Columbus neighbourhood with the lowest median price per person
+family_value |>
+  dplyr::filter(city == "Columbus") |>
+  dplyr::arrange(median_ppp)
+```
+
+## Task 3
+
+```{r task3}
+earnings = listings |>
+  dplyr::group_by(city, room_type) |>
+  dplyr::summarize(
+    dplyr::across(c(price, reviews_per_month, estimated_revenue_l365d),
+                  \(x) median(x, na.rm = TRUE)),
+    .groups = "drop")
+
+earnings
+
+# A4: Twin Cities entire homes
+earnings |>
+  dplyr::filter(city == "Twin Cities", room_type == "Entire home/apt")
+```
+
+## Task 4
+
+```{r task4}
+concentration = listings |>
+  dplyr::group_by(city) |>
+  dplyr::arrange(dplyr::desc(estimated_revenue_l365d), .by_group = TRUE) |>
+  dplyr::mutate(top10 = dplyr::row_number() <= ceiling(0.10 * dplyr::n())) |>
+  dplyr::summarize(
+    pct_rev_top10 = sum(estimated_revenue_l365d[top10], na.rm = TRUE) /
+                    sum(estimated_revenue_l365d, na.rm = TRUE) * 100)
+
+# A5 (Columbus) and B2 (all three cities)
+concentration
+```
+
+## Task 5
+
+```{r task5}
+entire = listings |>
+  dplyr::filter(room_type == "Entire home/apt")
+
+october = availability |>
+  dplyr::filter(month == "2026-10") |>
+  dplyr::inner_join(entire, by = "id") |>
+  dplyr::mutate(mostly_taken = nights_available < 0.5 * nights_in_month) |>
+  dplyr::group_by(city) |>
+  dplyr::summarize(n = dplyr::n(),
+                   share_mostly_taken = mean(mostly_taken),
+                   pct_mostly_taken = share_mostly_taken * 100) |>
+  dplyr::arrange(share_mostly_taken)
+
+# A6 and A7: first row is the lowest share
+october
+```
+
+## Task 6
+
+```{r task6}
+seasonal = reviews |>
+  dplyr::inner_join(dplyr::select(listings, id, city), by = "id") |>
+  dplyr::filter(month >= "2025-07", month <= "2026-06") |>
+  dplyr::group_by(city, month) |>
+  dplyr::summarize(total_reviews = sum(reviews), .groups = "drop")
+
+# A8: Twin Cities' busiest month
+seasonal |>
+  dplyr::filter(city == "Twin Cities") |>
+  dplyr::arrange(dplyr::desc(total_reviews))
+
+# A9: busiest-to-quietest ratio
+seasonal |>
+  dplyr::group_by(city) |>
+  dplyr::summarize(busiest = max(total_reviews),
+                   quietest = min(total_reviews),
+                   ratio = busiest / quietest)
+```
+
+## Task 7
+
+```{r task7}
+superhost = entire |>
+  dplyr::filter(host_is_superhost %in% c("t", "f")) |>
+  dplyr::group_by(city, host_is_superhost) |>
+  dplyr::summarize(median_price  = median(price, na.rm = TRUE),
+                   median_rating = median(review_scores_rating, na.rm = TRUE),
+                   n = dplyr::n(),
+                   .groups = "drop")
+
+superhost
+
+# B1: premium = superhost median price minus other-host median price
+superhost |>
+  dplyr::group_by(city) |>
+  dplyr::summarize(
+    premium = median_price[host_is_superhost == "t"] -
+              median_price[host_is_superhost == "f"])
+```
+
+## Task 8
+
+```{r task8}
+lost = listings |>
+  dplyr::anti_join(availability, by = "id")
+
+# A10: listings with no availability rows
+lost |> dplyr::summarize(n_lost = dplyr::n())
+
+# README: which city loses the most
+lost |> dplyr::count(city, sort = TRUE)
+```
